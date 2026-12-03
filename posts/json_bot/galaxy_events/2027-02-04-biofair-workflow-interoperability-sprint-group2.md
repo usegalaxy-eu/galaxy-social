@@ -8,7 +8,7 @@ hashtags:
 ---
 BioFAIR 2027 Workflow Interoperability Sprint
 
-Help bring Bioconductor methods into Galaxy, Nextflow, and other workflow ecosystems—a one-day hybrid sprint in Oxford, UK.
+Help bring Bioconductor methods into Galaxy, Nextflow, and other workflow ecosystems—a one-day hybrid sprint.
 
 Oxford, UK (hybrid)
 4 Feb 27
