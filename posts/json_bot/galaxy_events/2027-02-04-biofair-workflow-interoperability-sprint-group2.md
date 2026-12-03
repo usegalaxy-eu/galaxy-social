@@ -4,7 +4,6 @@ media:
 hashtags:
   bluesky-galaxyproject:
   - UseGalaxy
-  - GalaxyProject
 ---
 BioFAIR 2027 Workflow Interoperability Sprint
 
