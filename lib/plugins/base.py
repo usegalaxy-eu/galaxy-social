@@ -84,9 +84,15 @@ class HTMLFilter(HTMLParser):
         self.text += data
 
 
+def escape_hashtags_at_line_start(text):
+    """Escape a # that starts a line (or a quote or list item) and is followed by a word,
+    so Markdown keeps #UseGalaxy as a hashtag instead of making it a heading. "# Title" stays a heading."""
+    return re.sub(r"(?m)^((?:>[ \t]*)*(?:[-*+][ \t]+|\d+\.[ \t]+)?)#(?=[^\s#])", r"\1\\#", text)
+
+
 def strip_markdown_formatting(text):
     html_filter = HTMLFilter()
-    html_filter.feed(markdown(text))
+    html_filter.feed(markdown(escape_hashtags_at_line_start(text)))
     return html_filter.text.strip('\n')
 
 
