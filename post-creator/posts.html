@@ -438,6 +438,7 @@
       document.addEventListener("DOMContentLoaded", async () => {
         let posts = [];
         let processed = {};
+        let processedLoaded = true;
         try {
           posts = await (await fetch("posts.json")).json();
         } catch (e) {
@@ -451,6 +452,7 @@
           processed = await res.json();
         } catch (e) {
           console.error(e);
+          processedLoaded = false;
           $("note").textContent = "Couldn't load which posts went out. The list below may be out of date.";
           $("note").hidden = false;
         }
@@ -469,7 +471,10 @@
         });
 
         const time = (p) => new Date(p.schedule || p.added || 0).getTime();
-        const upcoming = posts.filter((p) => p.schedule && !(original(p.path) in status)).sort((a, b) => time(a) - time(b));
+        // without the record, only posts scheduled in the future can still be waiting
+        const upcoming = posts
+          .filter((p) => p.schedule && !(original(p.path) in status) && (processedLoaded || time(p) > Date.now()))
+          .sort((a, b) => time(a) - time(b));
         const posted = posts.filter((p) => !upcoming.includes(p)).sort((a, b) => time(b) - time(a));
 
         $("upcoming-count").textContent = upcoming.length;

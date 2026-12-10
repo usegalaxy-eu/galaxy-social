@@ -322,6 +322,10 @@
       .status-error {
         color: var(--error);
       }
+      .chips input[aria-invalid="true"] {
+        color: var(--error);
+        text-decoration: underline wavy;
+      }
       .pr-row {
         display: flex;
         flex-wrap: wrap;
@@ -1042,13 +1046,17 @@
       }
 
       function fileName() {
-        const date = new Date().toISOString().split("T")[0];
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        // the date where the author is, not in UTC
+        const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
         const slug = $("post-title")
           .value.trim()
           .toLowerCase()
           .replace(/\s+/g, "-")
           .replace(/[^a-z0-9-]/g, "");
-        return `posts/${date.slice(0, 4)}/${date}-${slug}.md`;
+        // a title without a-z or 0-9 (e.g. in another script) still needs a name
+        return `posts/${date.slice(0, 4)}/${date}-${slug || `post-${pad(now.getHours())}${pad(now.getMinutes())}`}.md`;
       }
 
       function problems(selected) {
@@ -1058,11 +1066,17 @@
         if (!$("post-content").value.trim()) list.push("Write the text of the post.");
         if (!$("post-schedule").validity.valid)
           list.push("Complete the date and time, or clear it to post after merge.");
+        if (editing?.closed)
+          list.push(`#${editing.pr} is no longer open. Load another pull request, or write a new post instead.`);
+        if (editing?.unreadSchedule)
+          list.push(`The file is scheduled for "${editing.unreadSchedule}", which couldn't be read. Set the date and time again, or clear it to post after merge.`);
         images.forEach((img, i) => {
           if (img.url && !/^https?:\/\/\S+$/.test(img.url))
             list.push(`Image ${i + 1}: the link must start with http:// or https://.`);
           if (img.url && !img.alt.trim())
             list.push(`Image ${i + 1}: add a short description.`);
+          if (img.url && img.ok === false)
+            list.push(`Image ${i + 1}: this link doesn't open an image. Fix the link or remove the image.`);
         });
         return list;
       }
@@ -1490,12 +1504,16 @@
           });
         };
         const add = () => {
-          input.value
+          const parts = input.value
             .split(/[\s,]+/)
             .map((v) => v.replace(strip, ""))
-            .filter((v) => v && (!check || check.test(v)) && !values.includes(v))
-            .forEach((v) => values.push(v));
-          input.value = "";
+            .filter(Boolean);
+          const bad = parts.filter((v) => check && !check.test(v));
+          parts.filter((v) => !bad.includes(v) && !values.includes(v)).forEach((v) => values.push(v));
+          // what doesn't fit the format stays in the box, marked, instead of disappearing
+          input.value = bad.join(" ");
+          input.setAttribute("aria-invalid", bad.length > 0);
+          input.title = bad.length ? "Not added: this doesn't look right. Check the format in the hint above." : "";
           render();
           update();
         };
@@ -1785,7 +1803,17 @@
         if (!draft) return;
         fillForm(draft);
         editing = draft.editing || null;
-        if (editing) $("pr-status").textContent = `Changing ${editing.path} in #${editing.pr}.`;
+        if (!editing) return;
+        $("pr-status").textContent = `Changing ${editing.path} in #${editing.pr}.`;
+        // the pull request may have been merged or closed since
+        getJSON(`https://api.github.com/repos/${REPO}/pulls/${editing.pr}`)
+          .then((pr) => {
+            if (editing && pr?.state !== "open") {
+              editing.closed = true;
+              update();
+            }
+          })
+          .catch(() => {});
       }
 
       // Replaces everything in the form: used for the saved draft and for a file loaded from a pull request
@@ -1873,6 +1901,8 @@
             images: found,
           });
           editing = { pr: target.pr, repo: target.repo, branch: target.branch, path: target.path };
+          // without this the schedule would be dropped and the post would go out right after merge
+          if (meta.schedule && !$("post-schedule").value) editing.unreadSchedule = String(meta.schedule);
           $("pr-files").replaceChildren();
           history.replaceState(null, "", `?pr=${target.pr}`);
           update();
@@ -1899,19 +1929,24 @@
         return JSON.stringify([(meta.media || []).map((m) => m.toLowerCase()).sort(), byAccount(meta.mentions), byAccount(meta.hashtags)]);
       }
 
-      // "2026-10-20 07:00 UTC" or "... Europe/Berlin" to the value of the datetime-local field in this browser's time zone
+      // "2026-10-20 07:00 UTC" or "... Europe/Berlin" to the value of the datetime-local field in this
+      // browser's time zone, or "" if it can't be read. Like the bot, it takes a one-digit hour and extra spaces.
       function localSchedule(value) {
-        const m = String(value ?? "").trim().match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) (\S+)$/);
+        const m = String(value ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})\s+(\S+)$/);
         if (!m) return "";
         try {
-          const guess = new Date(`${m[1]}T${m[2]}:00Z`);
-          const p = Object.fromEntries(
-            new Intl.DateTimeFormat("en-US", { timeZone: m[3], hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
-              .formatToParts(guess)
-              .map((x) => [x.type, x.value])
-          );
-          const instant = new Date(guess - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - guess));
-          return new Date(instant - instant.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+          const format = new Intl.DateTimeFormat("en-US", { timeZone: m[6], hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+          // how far the zone's clock is ahead of UTC at a moment
+          const offset = (t) => {
+            const p = Object.fromEntries(format.formatToParts(t).map((x) => [x.type, x.value]));
+            return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - t;
+          };
+          const wall = Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5]);
+          // twice, so a date on the other side of a daylight saving change gets its own offset
+          let instant = wall - offset(wall);
+          instant = wall - offset(instant);
+          const local = new Date(instant);
+          return new Date(local - local.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
         } catch (e) {
           return "";
         }
@@ -1924,7 +1959,12 @@
         );
         // Typing only part of the date fires no input event, so check again on leaving the field
         $("post-schedule").addEventListener("blur", update);
+        $("post-schedule").addEventListener("input", () => {
+          if (editing) delete editing.unreadSchedule;
+          update();
+        });
         $("clear-schedule").onclick = () => {
+          if (editing) delete editing.unreadSchedule;
           $("post-schedule").value = "";
           update();
         };
@@ -1975,8 +2015,14 @@
           .catch(() => {});
         loadDraft();
         const pr = new URLSearchParams(location.search).get("pr");
-        // a link with ?pr= loads that pull request, unless the saved draft is already a change to it
-        if (pr && editing?.pr !== pr) loadPullRequest(pr);
+        // a link with ?pr= loads that pull request, unless the saved draft is already a change to it,
+        // or is a new post that loading would replace
+        if (pr && editing?.pr !== pr) {
+          $("pr-input").value = pr;
+          if (!editing && $("post-content").value.trim())
+            $("pr-status").textContent = "You have a draft of a new post in this browser. Click Load to replace it with this pull request's post.";
+          else loadPullRequest(pr);
+        }
         chipInput($("hashtags"), hashtags, {
           placeholder: "Add a hashtag",
           strip: /^#/,

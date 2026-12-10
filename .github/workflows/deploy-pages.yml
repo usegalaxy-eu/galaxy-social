@@ -50,8 +50,8 @@ jobs:
 
       - name: Build suggestions and the posts list
         run: |
-          # only what the script imports, at the versions in requirements.txt
-          python -m pip install -c requirements.txt PyYAML emoji jsonschema requests tzdata
+          # the script imports lib/, so install what lib/ needs
+          python -m pip install -r requirements.txt
           python .github/scripts/build_suggestions.py posts post-creator/suggestions.json post-creator/posts.json
 
       - name: Setup GitHub Pages
