@@ -322,6 +322,14 @@
       .status-error {
         color: var(--error);
       }
+      .pr-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .pr-row input {
+        flex: 1;
+      }
       .notice {
         background: var(--warn-bg);
         color: var(--warn);
@@ -675,6 +683,21 @@
 
     <main class="layout">
       <div>
+        <section class="card" aria-labelledby="h-edit">
+          <h2 id="h-edit">Change a post in an open pull request</h2>
+          <p class="hint">
+            Optional, e.g. the post the bot opened for a Hub news item. Change
+            it here instead of opening a new pull request, so it isn't posted twice.
+          </p>
+          <div class="pr-row">
+            <input id="pr-input" type="text" autocomplete="off" placeholder="Pull request link or number" aria-label="Pull request link or number" />
+            <button type="button" id="pr-load">Load</button>
+          </div>
+          <p id="pr-status" class="hint" aria-live="polite"></p>
+          <div id="pr-files" class="pr-row"></div>
+          <button type="button" class="link" id="pr-stop" hidden>Stop and write a new post instead</button>
+        </section>
+
         <section class="card" aria-labelledby="h-accounts">
           <h2 id="h-accounts"><span class="step">1</span>Where to post</h2>
           <p class="hint">Tick the accounts that should share this post.</p>
@@ -685,9 +708,11 @@
 
         <section class="card" aria-labelledby="h-write">
           <h2 id="h-write"><span class="step">2</span>Write your post</h2>
-          <label class="field" for="post-title">Short title</label>
-          <p class="hint">Only used to name the file, not shown in the post.</p>
-          <input id="post-title" type="text" autocomplete="off" />
+          <div id="title-field">
+            <label class="field" for="post-title">Short title</label>
+            <p class="hint">Only used to name the file, not shown in the post.</p>
+            <input id="post-title" type="text" autocomplete="off" />
+          </div>
 
           <label class="field" for="post-content">Text</label>
           <p class="hint">
@@ -765,11 +790,17 @@
           <div class="actions">
             <a id="pr-button" class="primary" target="_blank" aria-disabled="true">
               <svg class="icon"><use href="#icon-github" /></svg>
-              Continue on GitHub
+              <span id="pr-button-text">Continue on GitHub</span>
             </a>
             <button type="button" id="toggle-file">Show file</button>
           </div>
-          <ol class="next">
+          <ol class="next" id="steps-edit" hidden>
+            <li>The button copies the file and opens it on GitHub, in the pull request's branch.</li>
+            <li>In GitHub's editor, select all (Ctrl+A or ⌘A) and paste (Ctrl+V or ⌘V).</li>
+            <li>Click <strong>Commit changes…</strong> and commit to the same branch.</li>
+            <li>The bot updates the preview in the pull request.</li>
+          </ol>
+          <ol class="next" id="steps-new">
             <li>GitHub opens with your post already filled in.</li>
             <li>Drag in images from your computer, if you have any.</li>
             <li>Click <strong>Commit changes…</strong>, then <strong>Propose changes</strong>.</li>
@@ -804,6 +835,7 @@
       const mentions = {};
       const images = [];
       let suggestions = {};
+      let editing = null; // the post file being changed in an open pull request: { pr, repo, branch, path }
 
       const $ = (id) => document.getElementById(id);
 
@@ -1022,7 +1054,7 @@
       function problems(selected) {
         const list = [];
         if (!selected.length) list.push("Tick at least one account.");
-        if (!$("post-title").value.trim()) list.push("Add a short title.");
+        if (!editing && !$("post-title").value.trim()) list.push("Add a short title.");
         if (!$("post-content").value.trim()) list.push("Write the text of the post.");
         if (!$("post-schedule").validity.valid)
           list.push("Complete the date and time, or clear it to post after merge.");
@@ -1392,15 +1424,22 @@
         const file = buildFile(selected);
         $("file").textContent = file;
         const button = $("pr-button");
+        $("title-field").hidden = $("steps-new").hidden = !!editing;
+        $("steps-edit").hidden = !editing;
+        $("pr-button-text").textContent = editing ? "Copy and open on GitHub" : "Continue on GitHub";
         if (list.length) {
           button.setAttribute("aria-disabled", "true");
           button.removeAttribute("href");
+        } else if (editing) {
+          button.setAttribute("aria-disabled", "false");
+          button.href = encodeURI(`https://github.com/${editing.repo}/edit/${editing.branch}/${editing.path}`);
         } else {
           button.setAttribute("aria-disabled", "false");
           button.href =
             `https://github.com/${REPO}/new/main/?filename=${fileName()}&value=` +
             encodeURIComponent(file);
         }
+        $("pr-stop").hidden = !editing;
         saveDraft();
       }
 
@@ -1733,6 +1772,7 @@
               hashtags,
               mentions,
               images: images.map(({ url, alt }) => ({ url, alt })),
+              editing,
             })
           );
         } catch (e) {}
@@ -1743,13 +1783,138 @@
           draft = JSON.parse(localStorage.getItem(DRAFT_KEY));
         } catch (e) {}
         if (!draft) return;
-        $("post-title").value = draft.title || "";
-        $("post-content").value = draft.content || "";
-        $("post-schedule").value = draft.schedule || "";
-        accounts.forEach((a) => (a.checkbox.checked = (draft.accounts || []).includes(a.name)));
-        hashtags.push(...(draft.hashtags || []));
-        Object.assign(mentions, draft.mentions || {});
-        (draft.images || []).forEach((img) => addImage(img.url, img.alt));
+        fillForm(draft);
+        editing = draft.editing || null;
+        if (editing) $("pr-status").textContent = `Changing ${editing.path} in #${editing.pr}.`;
+      }
+
+      // Replaces everything in the form: used for the saved draft and for a file loaded from a pull request
+      function fillForm(d) {
+        $("post-title").value = d.title || "";
+        $("post-content").value = d.content || "";
+        $("post-schedule").value = d.schedule || "";
+        accounts.forEach((a) => (a.checkbox.checked = (d.accounts || []).includes(a.name)));
+        hashtags.splice(0, hashtags.length, ...(d.hashtags || []));
+        Object.keys(mentions).forEach((k) => delete mentions[k]);
+        Object.assign(mentions, d.mentions || {});
+        mentionPlatforms = "";
+        images.splice(0);
+        $("images").replaceChildren();
+        $("add-image").disabled = false;
+        (d.images || []).forEach((img) => addImage(img.url, img.alt));
+      }
+
+      // Changing a post file in an open pull request. GitHub's edit page can't be filled in
+      // from a link (only its new-file page can), so the file is copied to paste there.
+      async function loadPullRequest(value) {
+        const number = String(value).trim().match(/(\d+)\/?$/)?.[1];
+        const status = $("pr-status");
+        // on a problem, the form keeps the file loaded before, so say which one that is
+        const say = (text) => (status.textContent = editing ? `${text} Still changing ${editing.path} in #${editing.pr}.` : text);
+        $("pr-files").replaceChildren();
+        if (!number) return say("Paste the link or the number of a pull request.");
+        status.textContent = "Loading…";
+        try {
+          const pr = await getJSON(`https://api.github.com/repos/${REPO}/pulls/${number}`);
+          if (!pr) return say(`There is no pull request #${number}.`);
+          if (pr.state !== "open")
+            return say(`#${number} is ${pr.merged_at ? "merged" : "closed"}. Only open pull requests can be changed.`);
+          const files = (await getJSON(`https://api.github.com/repos/${REPO}/pulls/${number}/files?per_page=100`)).filter(
+            (f) => f.status !== "removed" && /^posts\/.+\.md$/.test(f.filename)
+          );
+          if (!files.length) return say(`#${number} has no post files.`);
+          const target = (f) => ({ pr: number, repo: pr.head.repo.full_name, branch: pr.head.ref, sha: pr.head.sha, path: f.filename });
+          if (files.length === 1) return loadFile(target(files[0]));
+          status.textContent = `#${number} has ${files.length} post files. Pick the one to change:`;
+          $("pr-files").replaceChildren(
+            ...files.map((f) =>
+              Object.assign(document.createElement("button"), {
+                type: "button",
+                textContent: f.filename.split("/").pop(),
+                onclick: () => loadFile(target(f)),
+              })
+            )
+          );
+        } catch (e) {
+          console.error(e);
+          say("Couldn't load this pull request. Please try again later.");
+        }
+      }
+
+      async function loadFile(target) {
+        const status = $("pr-status");
+        try {
+          const res = await fetch(`https://raw.githubusercontent.com/${target.repo}/${target.sha}/${target.path}`);
+          if (!res.ok) throw new Error(res.status);
+          const text = await res.text();
+          // split like the bot does: front matter between the first two "---" lines
+          const [, front, ...rest] = text.split("---\n");
+          const meta = jsyaml.load(front) || {};
+          const media = (meta.media || []).map((m) => m.toLowerCase());
+          const byAccount = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k.toLowerCase(), (v || []).map(String)]));
+          const fileMentions = byAccount(meta.mentions);
+          const fileHashtags = byAccount(meta.hashtags);
+          const found = [];
+          const content = rest
+            .join("---\n")
+            .replace(/!\[(.*?)\]\((.*?)\)/g, (m, alt, url) => (found.push({ url, alt }), ""))
+            .trim();
+          const draftMentions = {};
+          media.forEach((a) => {
+            const p = platformOf(a);
+            if (!draftMentions[p]?.length) draftMentions[p] = fileMentions[a] || [];
+          });
+          fillForm({
+            content,
+            schedule: localSchedule(meta.schedule),
+            accounts: media,
+            hashtags: media.map((a) => fileHashtags[a]).find((h) => h?.length) || [],
+            mentions: draftMentions,
+            images: found,
+          });
+          editing = { pr: target.pr, repo: target.repo, branch: target.branch, path: target.path };
+          $("pr-files").replaceChildren();
+          history.replaceState(null, "", `?pr=${target.pr}`);
+          update();
+          // The form has one list of hashtags and one of mentions per platform. Say so if the file had more.
+          const notes = [`Changing ${target.path} in #${target.pr}.`];
+          if (settingsOf(text) !== settingsOf($("file").textContent))
+            notes.push("This file has accounts, mentions or hashtags the form can't show the same way. Check them before you copy.");
+          if (found.length > MAX_IMAGES) notes.push(`Only the first ${MAX_IMAGES} of its ${found.length} images are kept.`);
+          status.textContent = notes.join(" ");
+        } catch (e) {
+          console.error(e);
+          status.textContent = "Couldn't load this file. Please try again later.";
+        }
+      }
+
+      // accounts, mentions and hashtags of a post file, to compare the loaded file with the rebuilt one
+      function settingsOf(file) {
+        const meta = jsyaml.load(file.split("---\n")[1]) || {};
+        const byAccount = (o) =>
+          Object.entries(o || {})
+            .filter(([, v]) => v?.length)
+            .map(([k, v]) => [k.toLowerCase(), v.map(String)])
+            .sort();
+        return JSON.stringify([(meta.media || []).map((m) => m.toLowerCase()).sort(), byAccount(meta.mentions), byAccount(meta.hashtags)]);
+      }
+
+      // "2026-10-20 07:00 UTC" or "... Europe/Berlin" to the value of the datetime-local field in this browser's time zone
+      function localSchedule(value) {
+        const m = String(value ?? "").trim().match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) (\S+)$/);
+        if (!m) return "";
+        try {
+          const guess = new Date(`${m[1]}T${m[2]}:00Z`);
+          const p = Object.fromEntries(
+            new Intl.DateTimeFormat("en-US", { timeZone: m[3], hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+              .formatToParts(guess)
+              .map((x) => [x.type, x.value])
+          );
+          const instant = new Date(guess - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - guess));
+          return new Date(instant - instant.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+        } catch (e) {
+          return "";
+        }
       }
 
       window.addEventListener("DOMContentLoaded", async () => {
@@ -1764,6 +1929,29 @@
           update();
         };
         $("add-image").onclick = () => addImage();
+        $("pr-load").onclick = () => loadPullRequest($("pr-input").value);
+        $("pr-input").addEventListener("keydown", (e) => e.key === "Enter" && loadPullRequest($("pr-input").value));
+        $("pr-stop").onclick = () => {
+          editing = null;
+          fillForm({});
+          $("pr-status").textContent = "";
+          history.replaceState(null, "", location.pathname);
+          update();
+        };
+        // Copy the file first: the new tab takes the focus, and copying needs it
+        $("pr-button").addEventListener("click", async (e) => {
+          const button = $("pr-button");
+          if (!editing || button.getAttribute("aria-disabled") === "true") return;
+          e.preventDefault();
+          try {
+            await navigator.clipboard.writeText($("file").textContent);
+          } catch (err) {
+            $("file").hidden = false;
+            $("toggle-file").textContent = "Hide file";
+            $("pr-status").textContent = "Couldn't copy the file. Copy it from the box below the button, then paste it on GitHub.";
+          }
+          window.open(button.href, "_blank");
+        });
         setUpToolbar();
         $("toggle-file").onclick = () => {
           $("file").hidden = !$("file").hidden;
@@ -1786,6 +1974,9 @@
           })
           .catch(() => {});
         loadDraft();
+        const pr = new URLSearchParams(location.search).get("pr");
+        // a link with ?pr= loads that pull request, unless the saved draft is already a change to it
+        if (pr && editing?.pr !== pr) loadPullRequest(pr);
         chipInput($("hashtags"), hashtags, {
           placeholder: "Add a hashtag",
           strip: /^#/,
