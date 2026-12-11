@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 from markdown import markdown
 from nio import AsyncClient, UploadResponse  # type: ignore
 
-from .base import load_image
+from .base import escape_hashtags_at_line_start, load_image
 
 
 class matrix_client:
@@ -57,7 +57,7 @@ class matrix_client:
             content = f"{mentions_string}: {content}"
         if hashtags:
             content += "\n\n" + " ".join([f"\\#{h}" for h in hashtags])
-        formatted_body = markdown(content)
+        formatted_body = markdown(escape_hashtags_at_line_start(content))
         body = BeautifulSoup(formatted_body, features="html.parser").get_text(
             "\n", strip=True
         )
