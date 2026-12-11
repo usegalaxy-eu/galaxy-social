@@ -1,3 +1,9 @@
+# Start of links (without https://) to pages that are each one announcement, like a news item.
+# The preview warns when a post links to one of these pages that was already posted to the same account.
+repost_check_links:
+  - "galaxyproject.org/news/"
+  - "galaxyproject.org/events/"
+
 plugins:
   - name: mastodon-galaxyproject
     class: mastodon.mastodon_client

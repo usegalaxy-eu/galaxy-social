@@ -474,12 +474,19 @@ class TestProcessMarkdownFilePreview:
         _, message = gs.process_markdown_file(str(path), processed)
         assert "⚠️" not in message
 
-    def test_hub_links_are_only_news_and_event_pages(self):
-        assert galaxy_social.hub_links(
+    def test_repost_links_are_only_pages_under_the_configured_links(self, make_gs):
+        gs, _ = make_gs()
+        assert gs.repost_links(
             "https://galaxyproject.org/images/news/a.png https://training.galaxyproject.org/news/b/ "
             "https://galaxyproject.org/news/ https://galaxyproject.org/projects/c/ "
             "https://GalaxyProject.org/Events/D/#register"
         ) == {"galaxyproject.org/events/d"}
+
+    def test_no_repost_links_without_config(self, tmp_path, make_gs):
+        config = tmp_path / "plugins.yml"
+        config.write_text("plugins: []\n")
+        gs, _ = make_gs(plugins_path=str(config), names=())
+        assert gs.repost_links("https://galaxyproject.org/news/a/") == set()
 
 
 class TestProcessFiles:
