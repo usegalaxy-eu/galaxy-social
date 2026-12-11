@@ -16,9 +16,6 @@ from lib.plugins.base import escape_hashtags_at_line_start, strip_markdown_forma
 # the link the FakePlugin returns for a post
 LINK = "https://example.test/1"
 
-# the link the FakePlugin returns for a post
-LINK = "https://example.test/1"
-
 
 def write_post(
     tmp_path,
