@@ -87,6 +87,8 @@ class galaxy_social:
             )
         with open(plugins_path, "r") as file:
             plugins_config = yaml(file)
+        # Links to pages like a news item: the preview warns when one was already posted
+        self.repost_check_links = plugins_config.get("repost_check_links", [])
 
         self.plugins: Dict[str, Any] = {}
         self.plugins_config_dict = {}
@@ -262,24 +264,22 @@ class galaxy_social:
 
         return errors
 
-    @staticmethod
-    def hub_links(text: str):
-        """Links to a Hub news or event page, as galaxyproject.org/news/<slug>, to find reposts."""
+    def repost_links(self, text: str):
+        """Links to a page under one of repost_check_links in plugins.yml, as <prefix><slug>, to find reposts."""
         return {
-            f"galaxyproject.org/{kind}/{slug.rstrip('.')}".lower()
-            for kind, slug in re.findall(
-                r"(?<![\w.-])(?:www\.)?galaxyproject\.org/(news|events)/([\w.-]+)", text, re.I
-            )
+            f"{prefix}{slug.rstrip('.')}".lower()
+            for prefix in self.repost_check_links
+            for slug in re.findall(rf"(?<![\w.-])(?:www\.)?{re.escape(prefix)}([\w.-]+)", text, re.I)
         }
 
     def already_posted_warnings(self, content, media, processed_files):
-        """Warn when a Hub page this post links to already went out to one of its accounts.
+        """Warn when a page this post links to already went out to one of its accounts.
 
         Only accounts an earlier post was really published to count, so unposted files of the
         same PR and retry copies (whose accounts are the ones that failed) give no warning, and
         accounts this file itself already went out to are not in media (they are skipped).
         """
-        links = self.hub_links(content)
+        links = self.repost_links(content)
         warnings = ""
         if not links:
             return warnings
@@ -288,7 +288,7 @@ class galaxy_social:
             if not accounts or not os.path.isfile(other_path):
                 continue
             with open(other_path, "r") as file:
-                same_links = links & self.hub_links(file.read())
+                same_links = links & self.repost_links(file.read())
             posted = ", ".join(
                 f"[{m}]({stats[m]})" if isinstance(stats[m], str) else m for m in accounts
             )

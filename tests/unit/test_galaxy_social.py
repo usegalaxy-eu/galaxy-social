@@ -15,6 +15,7 @@ from lib.plugins.base import escape_hashtags_at_line_start, strip_markdown_forma
 
 # the link the FakePlugin returns for a post
 LINK = "https://example.test/1"
+HUB_LINKS = ["galaxyproject.org/news/", "galaxyproject.org/events/"]
 
 
 def write_post(
@@ -69,6 +70,7 @@ class TestInit:
         # TO DO: code refactoring to let us test path resolution in isolation
         gs = galaxy_social(preview=False)
         assert "markdown" in gs.plugins_config_dict
+        assert gs.repost_check_links == HUB_LINKS
 
 
 class TestInitPlugin:
@@ -451,6 +453,7 @@ class TestProcessMarkdownFilePreview:
 
     def test_warns_when_hub_page_was_already_posted(self, tmp_path, make_gs, fake_requests):
         gs, _ = make_gs(preview=True, names=("markdown", "mastodon"))
+        gs.repost_check_links = HUB_LINKS
         earlier = write_post(tmp_path, "earlier.md", media=("markdown", "mastodon"), body="See http://www.galaxyproject.org/news/2026-06-09-rnaseq.")
         path = write_post(tmp_path, media=("markdown", "mastodon"), body="New https://galaxyproject.org/news/2026-06-09-rnaseq/")
         processed = {str(earlier): {"markdown": True, "mastodon": "https://mstdn.science/@g/1"}}
@@ -462,6 +465,7 @@ class TestProcessMarkdownFilePreview:
 
     def test_no_repost_warning_without_a_published_account_in_common(self, tmp_path, make_gs, fake_requests):
         gs, _ = make_gs(preview=True, names=("markdown", "mastodon"))
+        gs.repost_check_links = HUB_LINKS
         body = "https://galaxyproject.org/events/gcc2026/"
         other_account = write_post(tmp_path, "a.md", media=("mastodon",), body=body)
         failed = write_post(tmp_path, "b.md", body=body)
@@ -474,12 +478,20 @@ class TestProcessMarkdownFilePreview:
         _, message = gs.process_markdown_file(str(path), processed)
         assert "⚠️" not in message
 
-    def test_hub_links_are_only_news_and_event_pages(self):
-        assert galaxy_social.hub_links(
+    def test_repost_links_are_only_pages_under_the_configured_links(self, make_gs):
+        gs, _ = make_gs()
+        gs.repost_check_links = HUB_LINKS
+        assert gs.repost_links(
             "https://galaxyproject.org/images/news/a.png https://training.galaxyproject.org/news/b/ "
             "https://galaxyproject.org/news/ https://galaxyproject.org/projects/c/ "
             "https://GalaxyProject.org/Events/D/#register"
         ) == {"galaxyproject.org/events/d"}
+
+    def test_no_repost_links_without_config(self, tmp_path, make_gs):
+        config = tmp_path / "plugins.yml"
+        config.write_text("plugins: []\n")
+        gs, _ = make_gs(plugins_path=str(config), names=())
+        assert gs.repost_links("https://galaxyproject.org/news/a/") == set()
 
 
 class TestProcessFiles:
