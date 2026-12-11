@@ -1,10 +1,6 @@
 # Minimal plugin configuration used by the unit tests (see tests/conftest.py).
 # The plugin classes reference real, importable, network-free plugins so that
 # init_plugin can be exercised without credentials or API access.
-repost_check_links:
-  - "galaxyproject.org/news/"
-  - "galaxyproject.org/events/"
-
 plugins:
   - name: fake-a
     class: markdown.markdown_client
