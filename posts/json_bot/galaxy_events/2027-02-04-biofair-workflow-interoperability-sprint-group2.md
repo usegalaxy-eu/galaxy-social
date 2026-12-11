@@ -1,0 +1,14 @@
+---
+media:
+- bluesky-galaxyproject
+hashtags:
+  bluesky-galaxyproject:
+  - UseGalaxy
+---
+BioFAIR 2027 Workflow Interoperability Sprint
+
+Help bring Bioconductor methods into Galaxy, Nextflow, and other workflow ecosystems—a one-day hybrid sprint.
+
+Oxford, UK (hybrid)
+4 Feb 27
+Info: https://galaxyproject.org/events/2027-02-04-biofair-workflow-interoperability-sprint/

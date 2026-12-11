@@ -7,9 +7,14 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+from markdown import markdown
 
 import lib.galaxy_social as galaxy_social_module
 from lib.galaxy_social import galaxy_social
+from lib.plugins.base import escape_hashtags_at_line_start, strip_markdown_formatting
+
+# the link the FakePlugin returns for a post
+LINK = "https://example.test/1"
 
 # the link the FakePlugin returns for a post
 LINK = "https://example.test/1"
@@ -201,11 +206,10 @@ class TestParseMarkdownFile:
 
     def test_does_not_download_images(self, tmp_path, make_gs, monkeypatch):
         # Image validation lives in validate_images(); parsing must stay offline.
-        class Boom:
-            def get(self, *args, **kwargs):
-                raise AssertionError("parse_markdown_file must not download images")
+        def boom(*args, **kwargs):
+            raise AssertionError("parse_markdown_file must not download images")
 
-        monkeypatch.setattr(galaxy_social_module, "requests", Boom())
+        monkeypatch.setattr(galaxy_social_module, "download_image", boom)
         gs, _ = make_gs()
         path = write_post(tmp_path, body="Body ![alt](https://example.test/i.png)")
         content, metadata, errors = gs.parse_markdown_file(str(path))
@@ -236,11 +240,78 @@ class TestValidateImages:
         errors = gs.validate_images(metadata)
         assert "Failed to download image from URL: https://example.test/i.png" in errors
 
-    def test_unsupported_content_type_is_reported(self, tmp_path, make_gs, fake_requests):
+    def test_non_image_is_reported_even_with_image_header(self, tmp_path, make_gs, fake_requests):
         gs, metadata = self.parse_post_with_image(tmp_path, make_gs)
-        fake_requests.content_type = "text/html"
+        fake_requests.content_type = "image/jpeg"
+        fake_requests.content = b"<html></html>"
         errors = gs.validate_images(metadata)
         assert "does not point to a supported image file" in errors
+
+    def test_avif_sent_as_jpeg_is_accepted(self, tmp_path, make_gs, fake_requests, image_bytes):
+        gs, metadata = self.parse_post_with_image(tmp_path, make_gs)
+        fake_requests.content_type = "image/jpeg"
+        fake_requests.content = image_bytes("AVIF")
+        assert gs.validate_images(metadata) == ""
+
+    def test_image_is_not_opened(self, tmp_path, make_gs, fake_requests):
+        gs, metadata = self.parse_post_with_image(tmp_path, make_gs)
+        # starts like an AVIF but is broken: only the first bytes are checked
+        fake_requests.content = b"\x00\x00\x00\x14ftypavif\x00\x00\x00\x00broken"
+        assert gs.validate_images(metadata) == ""
+
+    def test_other_image_formats_are_reported(self, tmp_path, make_gs, fake_requests, image_bytes):
+        gs, metadata = self.parse_post_with_image(tmp_path, make_gs)
+        fake_requests.content = image_bytes("BMP")
+        assert "does not point to a supported image file" in gs.validate_images(metadata)
+
+
+class TestPreparedImages:
+    """Images are downloaded and converted in a job without tokens; the job that posts only checks them.
+
+    The images themselves are prepared by the `prepared` fixture (tests/conftest.py);
+    these tests cover how galaxy_social works with the prepared images.
+    """
+
+    def test_validate_images_uses_prepared_images(self, prepared, tmp_path, make_gs, fake_requests):
+        gs, _ = make_gs()
+        gs.prepared_images = prepared[0]
+        metadata = {"images": [{"url": "https://example.test/a.avif"}, {"url": "https://example.test/page.jpg"}]}
+        errors = gs.validate_images(metadata)
+        assert fake_requests.calls == []
+        assert "page.jpg" in errors and "a.avif" not in errors
+
+    def test_scheduled_post_with_images_not_prepared_waits_for_next_run(self, prepared, tmp_path, make_gs, fake_requests):
+        gs, fakes = make_gs(preview=False)
+        gs.prepared_images = prepared[0]
+        path = write_post(tmp_path, schedule="2020-01-01 00:00 UTC", body="Body ![x](https://example.test/new.png)")
+        processed, message = gs.process_markdown_file(str(path), {})
+        assert message == "" and processed == {} and fakes["markdown"].post_calls == []
+
+    def test_other_post_with_images_not_prepared_is_reported(self, prepared, tmp_path, make_gs, fake_requests):
+        gs, fakes = make_gs(preview=False)
+        gs.prepared_images = prepared[0]
+        path = write_post(tmp_path, body="Body ![x](https://example.test/new.png)")
+        processed, message = gs.process_markdown_file(str(path), {})
+        assert "Could not use image https://example.test/new.png: not prepared" in message
+        assert processed == {str(path): {}} and fakes["markdown"].post_calls == []
+
+    def test_nothing_is_posted_when_preparing_failed(self, tmp_path, make_gs, fake_requests):
+        gs, fakes = make_gs(preview=False, names=("markdown", "mastodon"))
+        gs.prepared_images = str(tmp_path / "missing")  # no manifest: the prepare job failed
+        path = write_post(tmp_path, media=("markdown", "mastodon"), body="Body ![x](https://example.test/a.png)")
+        processed, message = gs.process_markdown_file(str(path), {})
+        assert "Could not prepare the images" in message
+        assert processed == {str(path): {"markdown": False, "mastodon": False}}
+        assert fakes["markdown"].post_calls == fakes["mastodon"].post_calls == []
+
+
+class TestUrlsToPrepare:
+    def test_urls_to_prepare(self, tmp_path):
+        body = "See https://example.test/page.\n\n![alt](https://example.test/i.png)"
+        path = write_post(tmp_path, body=body)
+        assert galaxy_social.urls_to_prepare(str(path)) == (["https://example.test/i.png"], ["https://example.test/page"])
+        later = write_post(tmp_path, name="later.md", schedule="2099-01-01 00:00 UTC", body=body)
+        assert galaxy_social.urls_to_prepare(str(later)) == ([], [])
 
 
 class TestProcessMarkdownFilePublish:
@@ -261,6 +332,15 @@ class TestProcessMarkdownFilePublish:
         path = write_post(tmp_path, media=("markdown", "mastodon"), schedule="2020-01-01 00:00 UTC")
         processed, _ = gs.process_markdown_file(str(path), {})
         assert processed[str(path)] == {"markdown": True, "mastodon": False}
+
+    def test_failing_platform_does_not_stop_the_others(self, tmp_path, make_gs, fake_requests):
+        gs, fakes = make_gs(preview=False, names=("markdown", "mastodon"))
+        fakes["markdown"].post_error = RuntimeError("boom")
+        path = write_post(tmp_path, media=("markdown", "mastodon"), schedule="2020-01-01 00:00 UTC")
+        processed, _ = gs.process_markdown_file(str(path), {})
+        assert len(fakes["mastodon"].post_calls) == 1
+        assert processed[str(path)] == {"markdown": False, "mastodon": LINK}
+        assert gs.crashed_files == [str(path)]
 
     def test_skips_future_scheduled_post(self, tmp_path, make_gs, fake_requests):
         gs, fakes = make_gs(preview=False)
@@ -372,6 +452,38 @@ class TestProcessMarkdownFilePreview:
         assert "⚠️" in message
         assert "PREVIEW" not in message
 
+    def test_warns_when_hub_page_was_already_posted(self, tmp_path, make_gs, fake_requests):
+        gs, _ = make_gs(preview=True, names=("markdown", "mastodon"))
+        earlier = write_post(tmp_path, "earlier.md", media=("markdown", "mastodon"), body="See http://www.galaxyproject.org/news/2026-06-09-rnaseq.")
+        path = write_post(tmp_path, media=("markdown", "mastodon"), body="New https://galaxyproject.org/news/2026-06-09-rnaseq/")
+        processed = {str(earlier): {"markdown": True, "mastodon": "https://mstdn.science/@g/1"}}
+        _, message = gs.process_markdown_file(str(path), processed)
+        assert (
+            f"⚠️ This links to https://galaxyproject.org/news/2026-06-09-rnaseq/, which was already posted from `{earlier}` to: markdown, [mastodon](https://mstdn.science/@g/1)."
+            in message
+        )
+
+    def test_no_repost_warning_without_a_published_account_in_common(self, tmp_path, make_gs, fake_requests):
+        gs, _ = make_gs(preview=True, names=("markdown", "mastodon"))
+        body = "https://galaxyproject.org/events/gcc2026/"
+        other_account = write_post(tmp_path, "a.md", media=("mastodon",), body=body)
+        failed = write_post(tmp_path, "b.md", body=body)
+        path = write_post(tmp_path, body=body)
+        processed = {
+            str(other_account): {"mastodon": True},
+            str(failed): {"markdown": False},
+            "posts/deleted.md": {"markdown": True},
+        }
+        _, message = gs.process_markdown_file(str(path), processed)
+        assert "⚠️" not in message
+
+    def test_hub_links_are_only_news_and_event_pages(self):
+        assert galaxy_social.hub_links(
+            "https://galaxyproject.org/images/news/a.png https://training.galaxyproject.org/news/b/ "
+            "https://galaxyproject.org/news/ https://galaxyproject.org/projects/c/ "
+            "https://GalaxyProject.org/Events/D/#register"
+        ) == {"galaxyproject.org/events/d"}
+
 
 class TestProcessFiles:
     def test_aggregates_messages_and_writes_state(self, tmp_path, make_gs, fake_requests):
@@ -427,3 +539,36 @@ class TestGetDueScheduledFiles:
         posts.mkdir()
         state_path = tmp_path / "processed.json"
         assert gs.get_due_scheduled_files(str(posts), str(state_path)) == []
+
+
+# Hashtags at the start of a line (issue #791)
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("#Galaxy release\nmore\n#UseGalaxy #OpenScience", "#Galaxy release\nmore\n#UseGalaxy #OpenScience"),
+        ("text\n\n#UseGalaxy #GalaxyTraining", "text\n\n#UseGalaxy #GalaxyTraining"),
+        ("> #tag in a quote", "> #tag in a quote"),
+        ("- #tag in a list", "- #tag in a list"),
+        ("1. #tag in a list", "1. #tag in a list"),
+        ("#1 priority", "#1 priority"),
+        ("text #mid line", "text #mid line"),
+        ("\\#already escaped", "#already escaped"),
+        # a hashtag line right after a quote or list stays out of it
+        ("> quoted\n#UseGalaxy", "> quoted\n\n#UseGalaxy"),
+        ("- a\n- b\n#UseGalaxy #OpenScience", "- a\n- b\n\n#UseGalaxy #OpenScience"),
+        ("> quoted\n> #tag", "> quoted\n> #tag"),
+        # headings with a space after the # stay headings
+        ("# Title\ntext", "Title\n\ntext"),
+        ("## Sub", "Sub"),
+    ],
+)
+def test_strip_markdown_keeps_hashtags(text, expected):
+    assert strip_markdown_formatting(text) == expected
+
+
+def test_matrix_html_keeps_hashtags_and_headings():
+    assert markdown(escape_hashtags_at_line_start("#UseGalaxy")) == "<p>#UseGalaxy</p>"
+    assert markdown(escape_hashtags_at_line_start("# Title")) == "<h1>Title</h1>"
+    assert markdown(escape_hashtags_at_line_start("- a\n#UseGalaxy")) == "<ul>\n<li>a</li>\n</ul>\n<p>#UseGalaxy</p>"
+    # hashtags from metadata are already escaped by the matrix plugin
+    assert escape_hashtags_at_line_start("\\#UseGalaxy") == "\\#UseGalaxy"
