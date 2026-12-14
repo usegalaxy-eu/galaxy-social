@@ -1835,7 +1835,7 @@
 
       // Changing a post file in an open pull request. GitHub's edit page can't be filled in
       // from a link (only its new-file page can), so the file is copied to paste there.
-      async function loadPullRequest(value) {
+      async function loadPullRequest(value, path) {
         const number = String(value).trim().match(/(\d+)\/?$/)?.[1];
         const status = $("pr-status");
         // on a problem, the form keeps the file loaded before, so say which one that is
@@ -1853,7 +1853,9 @@
           );
           if (!files.length) return say(`#${number} has no post files.`);
           const target = (f) => ({ pr: number, repo: pr.head.repo.full_name, branch: pr.head.ref, sha: pr.head.sha, path: f.filename });
-          if (files.length === 1) return loadFile(target(files[0]));
+          // a link from the posts page names the file
+          const chosen = files.length === 1 ? files[0] : files.find((f) => f.filename === path);
+          if (chosen) return loadFile(target(chosen));
           status.textContent = `#${number} has ${files.length} post files. Pick the one to change:`;
           $("pr-files").replaceChildren(
             ...files.map((f) =>
@@ -2015,14 +2017,16 @@
           })
           .catch(() => {});
         loadDraft();
-        const pr = new URLSearchParams(location.search).get("pr");
-        // a link with ?pr= loads that pull request, unless the saved draft is already a change to it,
+        const params = new URLSearchParams(location.search);
+        const pr = params.get("pr");
+        const file = params.get("file");
+        // a link with ?pr= (and &file=) loads that pull request, unless the saved draft is already a change to it,
         // or is a new post that loading would replace
-        if (pr && editing?.pr !== pr) {
+        if (pr && (editing?.pr !== pr || (file && editing.path !== file))) {
           $("pr-input").value = pr;
           if (!editing && $("post-content").value.trim())
             $("pr-status").textContent = "You have a draft of a new post in this browser. Click Load to replace it with this pull request's post.";
-          else loadPullRequest(pr);
+          else loadPullRequest(pr, file);
         }
         chipInput($("hashtags"), hashtags, {
           placeholder: "Add a hashtag",
