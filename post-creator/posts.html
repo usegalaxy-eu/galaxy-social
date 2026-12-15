@@ -8,7 +8,6 @@
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📅</text></svg>"
     />
-    <script src="https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js"></script>
     <style>
       :root {
         --bg: #f4f5f7;
@@ -457,9 +456,16 @@
       // Post files in open pull requests, read live from GitHub, so they can be opened in the Post Creator to change them
       async function loadOpen() {
         try {
-          const prs = await github(`https://api.github.com/repos/${REPO}/pulls?state=open&per_page=100`);
+          // js-yaml is loaded here, not in <head>, so a slow or blocked CDN holds up only this list
+          const [prs, jsyaml] = await Promise.all([
+            github(`https://api.github.com/repos/${REPO}/pulls?state=open&per_page=100`),
+            import("https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.mjs"),
+          ]);
           // GitHub allows 60 calls an hour without a login, so each PR's file list is kept until a new commit is pushed
-          const saved = JSON.parse(localStorage.getItem("pr-files") || "{}");
+          let saved = {};
+          try {
+            saved = JSON.parse(localStorage.getItem("galaxy-social-pr-files")) || {};
+          } catch (e) {}
           const files = {};
           const lists = await Promise.all(
             prs
@@ -472,15 +478,26 @@
                   (await github(`https://api.github.com/repos/${REPO}/pulls/${pr.number}/files?per_page=100`))
                     .filter((f) => f.status !== "removed" && /^posts\/.+\.md$/.test(f.filename))
                     .map((f) => f.filename);
+                // saved as each list arrives, so a failure later on doesn't spend these calls again
+                try {
+                  localStorage.setItem("galaxy-social-pr-files", JSON.stringify(files));
+                } catch (e) {}
                 return Promise.all(
                   files[sha].map(async (path) => {
+                    // if GitHub can't be reached, the whole list says so instead of showing no posts
+                    const res = await fetch(
+                      `https://raw.githubusercontent.com/${pr.head.repo.full_name}/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`
+                    );
+                    if (!res.ok) throw new Error(res.status);
+                    // line ends as \n, like the bot reads files
+                    const content = (await res.text()).replace(/\r\n?/g, "\n");
                     try {
-                      const res = await fetch(`https://raw.githubusercontent.com/${pr.head.repo.full_name}/${sha}/${path}`);
-                      if (!res.ok) throw new Error(res.status);
                       // split like the bot does: front matter between the first two "---" lines
-                      const [, front, ...rest] = (await res.text()).split("---\n");
-                      // the core schema keeps a schedule as written, not turned into a date
-                      const meta = jsyaml.load(front, { schema: jsyaml.CORE_SCHEMA }) || {};
+                      const [, front, ...rest] = content.split("---\n");
+                      if (!rest.length) throw new Error("no front matter");
+                      // the core schema keeps a schedule as written, not turned into a date;
+                      // json: a repeated key keeps its last value, like the bot's PyYAML, instead of failing
+                      const meta = jsyaml.load(front, { schema: jsyaml.CORE_SCHEMA, json: true }) || {};
                       const text = rest.join("---\n");
                       return {
                         path,
@@ -499,7 +516,6 @@
                 );
               })
           );
-          localStorage.setItem("pr-files", JSON.stringify(files));
           const open = lists.flat().filter(Boolean).sort((a, b) => b.added.localeCompare(a.added));
           $("open-count").textContent = open.length;
           $("open").replaceChildren(

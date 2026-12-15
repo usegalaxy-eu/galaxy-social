@@ -1877,10 +1877,12 @@
         try {
           const res = await fetch(`https://raw.githubusercontent.com/${target.repo}/${target.sha}/${target.path}`);
           if (!res.ok) throw new Error(res.status);
-          const text = await res.text();
+          // line ends as \n, like the bot reads files
+          const text = (await res.text()).replace(/\r\n?/g, "\n");
           // split like the bot does: front matter between the first two "---" lines
           const [, front, ...rest] = text.split("---\n");
-          const meta = jsyaml.load(front) || {};
+          // json: a repeated key keeps its last value, like the bot's PyYAML, instead of failing
+          const meta = jsyaml.load(front, { json: true }) || {};
           const media = (meta.media || []).map((m) => m.toLowerCase());
           const byAccount = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k.toLowerCase(), (v || []).map(String)]));
           const fileMentions = byAccount(meta.mentions);
@@ -1923,7 +1925,7 @@
 
       // accounts, mentions and hashtags of a post file, to compare the loaded file with the rebuilt one
       function settingsOf(file) {
-        const meta = jsyaml.load(file.split("---\n")[1]) || {};
+        const meta = jsyaml.load(file.split("---\n")[1], { json: true }) || {};
         const byAccount = (o) =>
           Object.entries(o || {})
             .filter(([, v]) => v?.length)
@@ -1972,8 +1974,10 @@
           update();
         };
         $("add-image").onclick = () => addImage();
-        $("pr-load").onclick = () => loadPullRequest($("pr-input").value);
-        $("pr-input").addEventListener("keydown", (e) => e.key === "Enter" && loadPullRequest($("pr-input").value));
+        // the file named by a link from the posts page stays in the address until a file is loaded
+        const load = () => loadPullRequest($("pr-input").value, new URLSearchParams(location.search).get("file"));
+        $("pr-load").onclick = load;
+        $("pr-input").addEventListener("keydown", (e) => e.key === "Enter" && load());
         $("pr-stop").onclick = () => {
           editing = null;
           fillForm({});
