@@ -1853,10 +1853,12 @@
           );
           if (!files.length) return say(`#${number} has no post files.`);
           const target = (f) => ({ pr: number, repo: pr.head.repo.full_name, branch: pr.head.ref, sha: pr.head.sha, path: f.filename });
-          // a link from the posts page names the file
-          const chosen = files.length === 1 ? files[0] : files.find((f) => f.filename === path);
+          // a link from the posts page names the file; if it is no longer in the PR, let the user pick
+          const chosen = path ? files.find((f) => f.filename === path) : files.length === 1 && files[0];
           if (chosen) return loadFile(target(chosen));
-          status.textContent = `#${number} has ${files.length} post files. Pick the one to change:`;
+          status.textContent = path
+            ? `${path} is no longer in #${number}. Pick the post to change:`
+            : `#${number} has ${files.length} post files. Pick the one to change:`;
           $("pr-files").replaceChildren(
             ...files.map((f) =>
               Object.assign(document.createElement("button"), {
