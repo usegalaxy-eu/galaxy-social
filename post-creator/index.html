@@ -1835,7 +1835,7 @@
 
       // Changing a post file in an open pull request. GitHub's edit page can't be filled in
       // from a link (only its new-file page can), so the file is copied to paste there.
-      async function loadPullRequest(value) {
+      async function loadPullRequest(value, path) {
         const number = String(value).trim().match(/(\d+)\/?$/)?.[1];
         const status = $("pr-status");
         // on a problem, the form keeps the file loaded before, so say which one that is
@@ -1853,8 +1853,12 @@
           );
           if (!files.length) return say(`#${number} has no post files.`);
           const target = (f) => ({ pr: number, repo: pr.head.repo.full_name, branch: pr.head.ref, sha: pr.head.sha, path: f.filename });
-          if (files.length === 1) return loadFile(target(files[0]));
-          status.textContent = `#${number} has ${files.length} post files. Pick the one to change:`;
+          // a link from the posts page names the file; if it is no longer in the PR, let the user pick
+          const chosen = path ? files.find((f) => f.filename === path) : files.length === 1 && files[0];
+          if (chosen) return loadFile(target(chosen));
+          status.textContent = path
+            ? `${path} is no longer in #${number}. Pick the post to change:`
+            : `#${number} has ${files.length} post files. Pick the one to change:`;
           $("pr-files").replaceChildren(
             ...files.map((f) =>
               Object.assign(document.createElement("button"), {
@@ -1875,10 +1879,12 @@
         try {
           const res = await fetch(`https://raw.githubusercontent.com/${target.repo}/${target.sha}/${target.path}`);
           if (!res.ok) throw new Error(res.status);
-          const text = await res.text();
+          // line ends as \n, like the bot reads files
+          const text = (await res.text()).replace(/\r\n?/g, "\n");
           // split like the bot does: front matter between the first two "---" lines
           const [, front, ...rest] = text.split("---\n");
-          const meta = jsyaml.load(front) || {};
+          // json: a repeated key keeps its last value, like the bot's PyYAML, instead of failing
+          const meta = jsyaml.load(front, { json: true }) || {};
           const media = (meta.media || []).map((m) => m.toLowerCase());
           const byAccount = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k.toLowerCase(), (v || []).map(String)]));
           const fileMentions = byAccount(meta.mentions);
@@ -1921,7 +1927,7 @@
 
       // accounts, mentions and hashtags of a post file, to compare the loaded file with the rebuilt one
       function settingsOf(file) {
-        const meta = jsyaml.load(file.split("---\n")[1]) || {};
+        const meta = jsyaml.load(file.split("---\n")[1], { json: true }) || {};
         const byAccount = (o) =>
           Object.entries(o || {})
             .filter(([, v]) => v?.length)
@@ -1970,8 +1976,10 @@
           update();
         };
         $("add-image").onclick = () => addImage();
-        $("pr-load").onclick = () => loadPullRequest($("pr-input").value);
-        $("pr-input").addEventListener("keydown", (e) => e.key === "Enter" && loadPullRequest($("pr-input").value));
+        // the file named by a link from the posts page stays in the address until a file is loaded
+        const load = () => loadPullRequest($("pr-input").value, new URLSearchParams(location.search).get("file"));
+        $("pr-load").onclick = load;
+        $("pr-input").addEventListener("keydown", (e) => e.key === "Enter" && load());
         $("pr-stop").onclick = () => {
           editing = null;
           fillForm({});
@@ -2015,14 +2023,16 @@
           })
           .catch(() => {});
         loadDraft();
-        const pr = new URLSearchParams(location.search).get("pr");
-        // a link with ?pr= loads that pull request, unless the saved draft is already a change to it,
+        const params = new URLSearchParams(location.search);
+        const pr = params.get("pr");
+        const file = params.get("file");
+        // a link with ?pr= (and &file=) loads that pull request, unless the saved draft is already a change to it,
         // or is a new post that loading would replace
-        if (pr && editing?.pr !== pr) {
+        if (pr && (editing?.pr !== pr || (file && editing.path !== file))) {
           $("pr-input").value = pr;
           if (!editing && $("post-content").value.trim())
             $("pr-status").textContent = "You have a draft of a new post in this browser. Click Load to replace it with this pull request's post.";
-          else loadPullRequest(pr);
+          else loadPullRequest(pr, file);
         }
         chipInput($("hashtags"), hashtags, {
           placeholder: "Add a hashtag",

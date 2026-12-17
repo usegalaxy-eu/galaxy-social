@@ -293,7 +293,7 @@
     <header>
       <div>
         <h1>Galaxy Social Posts</h1>
-        <p>Posts waiting for their scheduled time, and the ones already sent out.</p>
+        <p>Posts still in a pull request, posts waiting for their scheduled time, and the ones already sent out.</p>
       </div>
       <nav>
         <a class="button" href="./">Create a post</a>
@@ -306,6 +306,10 @@
 
     <main>
       <p class="note" id="note" hidden></p>
+      <section aria-labelledby="open-title">
+        <h2 id="open-title">📝 In a pull request <span class="count" id="open-count"></span></h2>
+        <div id="open"><p class="empty">Loading…</p></div>
+      </section>
       <section aria-labelledby="upcoming-title">
         <h2 id="upcoming-title">⏰ Scheduled <span class="count" id="upcoming-count"></span></h2>
         <div id="upcoming"><p class="empty">Loading…</p></div>
@@ -397,11 +401,19 @@
         } else if (upcoming || date > Date.now() - 7 * 864e5) {
           meta.append(el("span", "", fromNow(date)));
         }
-        if (!upcoming && !results.some(Boolean)) meta.append(el("span", "tag failed", "Not posted"));
-        const file = el("a", "", "View file");
-        file.href = `https://github.com/${REPO}/blob/main/${post.path}`;
+        if (post.pr) {
+          if (post.scheduleText) meta.append(el("span", "tag soon", `Scheduled for ${post.scheduleText}`));
+        } else if (!upcoming && !results.some(Boolean)) meta.append(el("span", "tag failed", "Not posted"));
+        const file = el("a", "", post.pr ? `#${post.pr.number}` : "View file");
+        file.href = post.pr ? post.pr.html_url : `https://github.com/${REPO}/blob/main/${post.path}`;
+        file.title = post.pr?.title || "";
         file.target = "_blank";
         meta.append(file);
+        if (post.pr) {
+          const edit = el("a", "", "✏️ Edit");
+          edit.href = `./?pr=${post.pr.number}&file=${encodeURIComponent(post.path)}`;
+          meta.append(edit);
+        }
         body.append(meta, linkedText(post.text));
 
         const accounts = el("div", "accounts");
@@ -411,7 +423,7 @@
           const result = status?.[name];
           const link = typeof result === "string" && result.startsWith("https://") ? result : null;
           const chip = el(link ? "a" : "span", result ? "account ok" : result === false ? "account failed" : "account");
-          chip.title = `${name}: ${result ? "posted" : result === false ? "failed" : upcoming ? "waiting" : "no record"}`;
+          chip.title = `${name}: ${result ? "posted" : result === false ? "failed" : upcoming || post.pr ? "waiting" : "no record"}`;
           if (link) {
             chip.href = link;
             chip.target = "_blank";
@@ -435,7 +447,93 @@
         return item;
       }
 
+      async function github(url) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(res.status);
+        return res.json();
+      }
+
+      // Post files in open pull requests, read live from GitHub, so they can be opened in the Post Creator to change them
+      async function loadOpen() {
+        try {
+          // js-yaml is loaded here, not in <head>, so a slow or blocked CDN holds up only this list
+          const [prs, jsyaml] = await Promise.all([
+            github(`https://api.github.com/repos/${REPO}/pulls?state=open&per_page=100`),
+            import("https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.mjs"),
+          ]);
+          // GitHub allows 60 calls an hour without a login, so each PR's file list is kept until a new commit is pushed
+          let saved = {};
+          try {
+            saved = JSON.parse(localStorage.getItem("galaxy-social-pr-files")) || {};
+          } catch (e) {}
+          const files = {};
+          const lists = await Promise.all(
+            prs
+              // only branches in this repo, where the bot and the team open posts: anyone can open a pull request from a fork
+              .filter((pr) => pr.head.repo?.full_name === REPO)
+              .map(async (pr) => {
+                const sha = pr.head.sha;
+                files[sha] =
+                  saved[sha] ||
+                  (await github(`https://api.github.com/repos/${REPO}/pulls/${pr.number}/files?per_page=100`))
+                    .filter((f) => f.status !== "removed" && /^posts\/.+\.md$/.test(f.filename))
+                    .map((f) => f.filename);
+                // saved as each list arrives, so a failure later on doesn't spend these calls again
+                try {
+                  localStorage.setItem("galaxy-social-pr-files", JSON.stringify(files));
+                } catch (e) {}
+                return Promise.all(
+                  files[sha].map(async (path) => {
+                    // if GitHub can't be reached, the whole list says so instead of showing no posts
+                    const res = await fetch(
+                      `https://raw.githubusercontent.com/${pr.head.repo.full_name}/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`
+                    );
+                    if (!res.ok) throw new Error(res.status);
+                    // line ends as \n, like the bot reads files
+                    const content = (await res.text()).replace(/\r\n?/g, "\n");
+                    try {
+                      // split like the bot does: front matter between the first two "---" lines
+                      const [, front, ...rest] = content.split("---\n");
+                      if (!rest.length) throw new Error("no front matter");
+                      // the core schema keeps a schedule as written, not turned into a date;
+                      // json: a repeated key keeps its last value, like the bot's PyYAML, instead of failing
+                      const meta = jsyaml.load(front, { schema: jsyaml.CORE_SCHEMA, json: true }) || {};
+                      const text = rest.join("---\n");
+                      return {
+                        path,
+                        pr,
+                        media: (meta.media || []).map((m) => String(m).toLowerCase()),
+                        added: pr.created_at,
+                        scheduleText: meta.schedule ? String(meta.schedule) : null,
+                        text: text.replace(/!\[[^\]]*\]\([^)]*\)/g, "").trim(),
+                        image: meta.images?.[0]?.url || text.match(/!\[[^\]]*\]\(([^)\s]+)[^)]*\)/)?.[1],
+                      };
+                    } catch (e) {
+                      console.error(path, e);
+                      return null; // a file that can't be read is left out, like the build script does
+                    }
+                  })
+                );
+              })
+          );
+          const open = lists.flat().filter(Boolean).sort((a, b) => b.added.localeCompare(a.added));
+          $("open-count").textContent = open.length;
+          $("open").replaceChildren(
+            ...(open.length ? open.map((p) => card(p, null, false)) : [el("p", "empty", "No post is waiting in a pull request.")])
+          );
+        } catch (e) {
+          console.error(e);
+          const p = el("p", "empty", "Couldn't load the pull requests from GitHub. Try again in a while, or see them ");
+          const a = el("a", "", "on GitHub");
+          a.href = `https://github.com/${REPO}/pulls`;
+          a.target = "_blank";
+          p.append(a, ".");
+          $("open").replaceChildren(p);
+        }
+      }
+
       document.addEventListener("DOMContentLoaded", async () => {
+        loadOpen();
         let posts = [];
         let processed = {};
         let processedLoaded = true;
