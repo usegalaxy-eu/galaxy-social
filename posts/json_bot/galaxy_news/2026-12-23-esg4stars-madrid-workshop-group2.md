@@ -4,6 +4,7 @@ media:
 mentions:
   bluesky-galaxyproject:
   - scienceinnovation.ec.europa.eu
+  - eurobioimaging
 hashtags:
   bluesky-galaxyproject:
   - UseGalaxy

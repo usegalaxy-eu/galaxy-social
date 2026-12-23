@@ -6,6 +6,7 @@ mentions:
   mastodon-eu-freiburg:
   - galaxyproject@mstdn.science
   - REA@ec.social-network.europa.eu
+  - EuroBioImaging@mastodon.social
 hashtags:
   mastodon-eu-freiburg:
   - UseGalaxy
